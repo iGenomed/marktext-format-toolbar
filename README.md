@@ -6,6 +6,8 @@ A formatting toolbar for [MarkText](https://github.com/marktext/marktext) — th
 
 ![MarkText 0.24.0](https://img.shields.io/badge/MarkText-0.24.0-blue) ![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
+![The formatting toolbar above MarkText's editor](docs/screenshot.png)
+
 ## What it does
 
 - 21 inline/block formatting buttons above the editor: bold, italic, underline, strikethrough, highlight, inline code, math, superscript, subscript, link, image, clear format, undo/redo, lists, quote, code block, table, horizontal rule

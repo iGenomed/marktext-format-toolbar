@@ -6,6 +6,8 @@
 
 ![MarkText 0.24.0](https://img.shields.io/badge/MarkText-0.24.0-blue) ![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
+![MarkText 编辑区上方的格式工具栏](docs/screenshot.png)
+
 ## 功能
 
 - 编辑区上方 21 个行内与块级格式按钮：粗体、斜体、下划线、删除线、高亮、行内代码、行内公式、上标、下标、链接、图片、清除格式、撤销、重做、列表、引用、代码块、表格、分隔线
