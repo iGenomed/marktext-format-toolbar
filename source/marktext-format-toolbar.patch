@@ -1,0 +1,1362 @@
+diff --git a/packages/desktop/src/common/commands/constants.ts b/packages/desktop/src/common/commands/constants.ts
+index 6db5d91..93bf2ce 100644
+--- a/packages/desktop/src/common/commands/constants.ts
++++ b/packages/desktop/src/common/commands/constants.ts
+@@ -100,6 +100,7 @@ const COMMANDS = Object.freeze({
+   VIEW_TOGGLE_DEV_TOOLS: 'view.toggle-dev-tools',
+   VIEW_TOGGLE_SIDEBAR: 'view.toggle-sidebar',
+   VIEW_TOGGLE_TABBAR: 'view.toggle-tabbar',
++  VIEW_TOGGLE_FORMAT_TOOLBAR: 'view.toggle-format-toolbar',
+   VIEW_OUTLINE_COLLAPSE_ALL: 'view.outline-collapse-all',
+   VIEW_OUTLINE_EXPAND_ALL: 'view.outline-expand-all',
+   VIEW_TOGGLE_TOC: 'view.toggle-toc',
+diff --git a/packages/desktop/src/main/index.ts b/packages/desktop/src/main/index.ts
+index 108f825..a34d38b 100644
+--- a/packages/desktop/src/main/index.ts
++++ b/packages/desktop/src/main/index.ts
+@@ -36,7 +36,10 @@ const initializeLogger = (env: AppEnvironment): void => {
+     return path.join(env.paths.logPath, 'main.log')
+   }
+   log.transports.file.level = getLogLevel()
+-  log.transports.file.sync = true
++  // Synchronous writes block the main process on every log call, and startup is
++  // the loudest phase. Buffered writes are flushed on normal exit; only the last
++  // few lines of a hard crash can be lost.
++  log.transports.file.sync = false
+   log.errorHandler.startCatching({
+     onError(error: unknown) {
+       log.error('Uncaught Exception:', (error as Error)?.stack)
+diff --git a/packages/desktop/src/main/keyboard/keybindingsDarwin.ts b/packages/desktop/src/main/keyboard/keybindingsDarwin.ts
+index 11be5d4..11bf78a 100644
+--- a/packages/desktop/src/main/keyboard/keybindingsDarwin.ts
++++ b/packages/desktop/src/main/keyboard/keybindingsDarwin.ts
+@@ -91,6 +91,7 @@ const keybindings: Map<string, string> = new Map([
+   ['view.toggle-sidebar', 'Command+J'],
+   ['view.toggle-toc', 'Command+K'],
+   ['view.toggle-tabbar', 'Command+Option+B'],
++  ['view.toggle-format-toolbar', 'Command+Shift+E'],
+   ['view.toggle-dev-tools', 'Command+Option+I'],
+   ['view.dev-reload', 'Command+Option+R'],
+   ['view.reload-images', 'Command+R'],
+diff --git a/packages/desktop/src/main/keyboard/keybindingsLinux.ts b/packages/desktop/src/main/keyboard/keybindingsLinux.ts
+index 243b8ba..3660726 100644
+--- a/packages/desktop/src/main/keyboard/keybindingsLinux.ts
++++ b/packages/desktop/src/main/keyboard/keybindingsLinux.ts
+@@ -94,6 +94,7 @@ const keybindings: Map<string, string> = new Map([
+   ['view.toggle-sidebar', 'Ctrl+J'],
+   ['view.toggle-toc', 'Ctrl+K'],
+   ['view.toggle-tabbar', 'Ctrl+Shift+B'],
++  ['view.toggle-format-toolbar', 'Ctrl+Shift+E'],
+   ['view.toggle-dev-tools', 'Ctrl+Alt+I'],
+   ['view.dev-reload', 'Ctrl+F5'],
+   ['view.reload-images', 'F5'],
+diff --git a/packages/desktop/src/main/keyboard/keybindingsWindows.ts b/packages/desktop/src/main/keyboard/keybindingsWindows.ts
+index 2938cd3..055430f 100644
+--- a/packages/desktop/src/main/keyboard/keybindingsWindows.ts
++++ b/packages/desktop/src/main/keyboard/keybindingsWindows.ts
+@@ -92,6 +92,7 @@ const keybindings: Map<string, string> = new Map([
+   ['view.toggle-sidebar', 'Ctrl+J'],
+   ['view.toggle-toc', 'Ctrl+K'],
+   ['view.toggle-tabbar', 'Ctrl+Shift+B'],
++  ['view.toggle-format-toolbar', 'Ctrl+Shift+E'],
+   ['view.toggle-dev-tools', 'Ctrl+Alt+I'],
+   ['view.dev-reload', 'Ctrl+F5'],
+   ['view.reload-images', 'F5'],
+diff --git a/packages/desktop/src/main/menu/actions/view.ts b/packages/desktop/src/main/menu/actions/view.ts
+index 696180c..f9f607c 100644
+--- a/packages/desktop/src/main/menu/actions/view.ts
++++ b/packages/desktop/src/main/menu/actions/view.ts
+@@ -54,6 +54,10 @@ export const toggleTabBar = (win: Win): void => {
+   toggleLayout(win, 'showTabBar')
+ }
+ 
++export const toggleFormatToolbar = (_win: Win): void => {
++  ipcMain.emit('mt::cmd-toggle-format-toolbar')
++}
++
+ export const showTableOfContents = (win: Win): void => {
+   toggleLayout(win, 'showToc')
+ }
+@@ -79,6 +83,7 @@ export const loadViewCommands = (commandManager: CommandManager): void => {
+   commandManager.add(COMMANDS.VIEW_SOURCE_CODE_MODE, toggleSourceCodeMode)
+   commandManager.add(COMMANDS.VIEW_TOGGLE_SIDEBAR, toggleSidebar)
+   commandManager.add(COMMANDS.VIEW_TOGGLE_TABBAR, toggleTabBar)
++  commandManager.add(COMMANDS.VIEW_TOGGLE_FORMAT_TOOLBAR, toggleFormatToolbar)
+   commandManager.add(COMMANDS.VIEW_TOGGLE_TOC, showTableOfContents)
+   for (const id of [COMMANDS.VIEW_OUTLINE_COLLAPSE_ALL, COMMANDS.VIEW_OUTLINE_EXPAND_ALL]) {
+     commandManager.add(id, (win: Win) => win?.webContents.send('mt::execute-command-by-id', id))
+diff --git a/packages/desktop/src/main/menu/templates/view.ts b/packages/desktop/src/main/menu/templates/view.ts
+index ecfe70c..edbb9c6 100755
+--- a/packages/desktop/src/main/menu/templates/view.ts
++++ b/packages/desktop/src/main/menu/templates/view.ts
+@@ -77,6 +77,14 @@ export default function(keybindings: Keybindings): MenuItemConstructorOptions {
+         actions.toggleTabBar(focusedWindow as BrowserWindow | undefined)
+       }
+     },
++    {
++      label: t('menu.view.formatToolbar'),
++      id: 'formatToolbarMenuItem',
++      accelerator: keybindings.getAccelerator('view.toggle-format-toolbar') ?? undefined,
++      click() {
++        actions.toggleFormatToolbar(undefined)
++      }
++    },
+     {
+       label: t('menu.view.toggleTableOfContents'),
+       id: 'tocMenuItem',
+diff --git a/packages/desktop/src/main/preferences/index.ts b/packages/desktop/src/main/preferences/index.ts
+index 5ca4e64..e6850df 100644
+--- a/packages/desktop/src/main/preferences/index.ts
++++ b/packages/desktop/src/main/preferences/index.ts
+@@ -80,6 +80,9 @@ class Preference extends TypedEmitter<PreferenceEvents> {
+     ipcMain.on('mt::cmd-toggle-autosave', () => {
+       this.setItem('autoSave', !this.getItem('autoSave'))
+     })
++    ipcMain.on('mt::cmd-toggle-format-toolbar', () => {
++      this.setItem('formatToolbar', !this.getItem('formatToolbar'))
++    })
+ 
+     onInternalChannel('set-user-preference', (settings: Record<string, unknown>) => {
+       this.setItems(settings)
+diff --git a/packages/desktop/src/main/windows/editor.ts b/packages/desktop/src/main/windows/editor.ts
+index 40db061..a23921e 100644
+--- a/packages/desktop/src/main/windows/editor.ts
++++ b/packages/desktop/src/main/windows/editor.ts
+@@ -84,6 +84,15 @@ class EditorWindow extends BaseWindow {
+ 
+     const win = (this.browserWindow = new BrowserWindow(winOptions))
+ 
++    // Show on the first ready frame rather than on `did-finish-load` (below):
++    // that event waits for every subresource, so the window stayed invisible for
++    // the whole renderer bundle parse and then appeared all at once. The
++    // background colour is already resolved from the theme, so the frame comes up
++    // in the right colour instead of flashing white.
++    win.once('ready-to-show', () => {
++      if (!win.isDestroyed() && !win.isVisible()) win.show()
++    })
++
+     this.id = win.id
+     host.registerEditor(this)
+     const prepared = this._preparedSession
+diff --git a/packages/desktop/src/renderer/src/commands/descriptions.ts b/packages/desktop/src/renderer/src/commands/descriptions.ts
+index 4766f0e..5b5f9d4 100644
+--- a/packages/desktop/src/renderer/src/commands/descriptions.ts
++++ b/packages/desktop/src/renderer/src/commands/descriptions.ts
+@@ -120,6 +120,7 @@ const COMMAND_KEY_MAP: Record<string, string> = {
+ 
+   'view.toggle-sidebar': 'commands.view.toggleSidebar',
+   'view.toggle-tabbar': 'commands.view.toggleTabbar',
++  'view.toggle-format-toolbar': 'commands.view.toggleFormatToolbar',
+   'view.outline-collapse-all': 'commands.view.outlineCollapseAll',
+   'view.outline-expand-all': 'commands.view.outlineExpandAll',
+   'view.toggle-toc': 'commands.view.toggleToc',
+diff --git a/packages/desktop/src/renderer/src/commands/index.ts b/packages/desktop/src/renderer/src/commands/index.ts
+index 3da7f6e..758d89a 100644
+--- a/packages/desktop/src/renderer/src/commands/index.ts
++++ b/packages/desktop/src/renderer/src/commands/index.ts
+@@ -607,6 +607,12 @@ const commands: CommandDescriptor[] = [
+       bus.emit('view:toggle-layout-entry', 'showTabBar')
+     }
+   },
++  {
++    id: 'view.toggle-format-toolbar',
++    execute: async() => {
++      window.electron.ipcRenderer.send('mt::cmd-toggle-format-toolbar')
++    }
++  },
+ 
+   {
+     id: 'view.text-direction',
+diff --git a/packages/desktop/src/renderer/src/components/editorWithTabs/index.vue b/packages/desktop/src/renderer/src/components/editorWithTabs/index.vue
+index 2ab4deb..9e90b29 100644
+--- a/packages/desktop/src/renderer/src/components/editorWithTabs/index.vue
++++ b/packages/desktop/src/renderer/src/components/editorWithTabs/index.vue
+@@ -4,6 +4,7 @@
+     :style="{ 'max-width': `calc(100vw - ${effectiveSideBarWidth}px)`, '--editor-min-width': `${MIN_EDITOR_WIDTH}px` }"
+   >
+     <tabs v-show="showTabBar" />
++    <format-toolbar />
+     <div class="container">
+       <document-outline />
+       <div class="document-body">
+@@ -30,6 +31,7 @@ import { useLayoutStore } from '@/store/layout'
+ import { MIN_EDITOR_WIDTH } from '@/util/editorLayout'
+ import { storeToRefs } from 'pinia'
+ import DocumentOutline from './outline.vue'
++import FormatToolbar from '@/components/formatToolbar/index.vue'
+ import Tabs from './tabs.vue'
+ import Editor from './editor.vue'
+ import SourceCode from './sourceCode.vue'
+diff --git a/packages/desktop/src/renderer/src/components/formatToolbar/index.vue b/packages/desktop/src/renderer/src/components/formatToolbar/index.vue
+new file mode 100644
+index 0000000..abc5a40
+--- /dev/null
++++ b/packages/desktop/src/renderer/src/components/formatToolbar/index.vue
+@@ -0,0 +1,533 @@
++<template>
++  <div
++    v-if="visible"
++    class="format-toolbar"
++    role="toolbar"
++    :aria-label="t('menu.format.format')"
++    @mousedown.prevent
++  >
++    <div class="format-toolbar-inner">
++      <!-- Block type: paragraph / heading 1-6, mirroring the Paragraph menu. -->
++      <div class="tb-heading">
++        <button
++          type="button"
++          class="tb-btn tb-heading-button"
++          :class="{ active: headingMenuOpen }"
++          :aria-label="t('menu.paragraph.title')"
++          aria-haspopup="menu"
++          :aria-expanded="headingMenuOpen"
++          @click.stop="headingMenuOpen = !headingMenuOpen"
++        >
++          <span class="tb-heading-text">{{ t(currentHeadingItem.i18nKey) }}</span>
++          <el-icon
++            :size="10"
++            class="tb-caret"
++          >
++            <ArrowDown />
++          </el-icon>
++        </button>
++        <div
++          v-if="headingMenuOpen"
++          class="tb-heading-menu"
++          role="menu"
++        >
++          <button
++            v-for="item of HEADING_ITEMS"
++            :key="item.label"
++            type="button"
++            role="menuitemradio"
++            class="tb-heading-item"
++            :class="{ active: currentHeadingItem.label === item.label }"
++            :aria-checked="currentHeadingItem.label === item.label"
++            @click.stop="runParagraph(item.label)"
++          >
++            <span class="tb-heading-item-label">{{ t(item.i18nKey) }}</span>
++            <span
++              v-if="shortcutOf(item.commandId)"
++              class="tb-heading-item-shortcut"
++            >{{ shortcutOf(item.commandId) }}</span>
++          </button>
++        </div>
++      </div>
++
++      <template
++        v-for="button of buttons"
++        :key="button.key"
++      >
++        <span
++          v-if="button.separatorBefore"
++          class="tb-divider"
++        />
++        <icon-tooltip
++          :content="t(button.labelKey)"
++          :shortcut="shortcutOf(button.commandId)"
++        >
++          <button
++            type="button"
++            class="tb-btn"
++            :class="{ active: button.isActive?.() }"
++            :disabled="isDisabled(button)"
++            :aria-label="t(button.labelKey)"
++            :aria-pressed="button.isActive ? button.isActive() : undefined"
++            @click.stop="button.run()"
++          >
++            <el-icon
++              v-if="button.icon"
++              :size="14"
++            >
++              <component :is="button.icon" />
++            </el-icon>
++            <span
++              v-else
++              class="tb-glyph"
++              :class="button.glyphClass"
++            >{{ button.glyph }}</span>
++          </button>
++        </icon-tooltip>
++      </template>
++    </div>
++  </div>
++</template>
++
++<script setup lang="ts">
++/**
++ * Top format toolbar for the WYSIWYG editor.
++ *
++ * Modelled on Obsidian's Editing Toolbar: a single row of one-click block and
++ * inline formatting actions above the document, so common markup does not need
++ * a menu trip or a remembered hotkey.
++ *
++ * Every action is routed through the same `format` / `paragraph` bus events the
++ * native menu and the command palette use, so the toolbar cannot diverge from
++ * them: no formatting logic is duplicated here.
++ */
++import { computed, onBeforeUnmount, onMounted, ref, type Component } from 'vue'
++import { storeToRefs } from 'pinia'
++import { useI18n } from 'vue-i18n'
++import {
++  ArrowDown,
++  Brush,
++  ChatLineSquare,
++  Delete,
++  Document,
++  Finished,
++  Grid,
++  Link,
++  List,
++  Minus,
++  Picture,
++  RefreshLeft,
++  RefreshRight,
++  Sort
++} from '@element-plus/icons-vue'
++import bus from '@/bus'
++import IconTooltip from '@/components/iconTooltip/index.vue'
++import { useCommandCenterStore } from '@/store/commandCenter'
++import { useEditorStore } from '@/store/editor'
++import { usePreferencesStore } from '@/store/preferences'
++import { acceleratorToLabel } from '@/util/accelerator'
++import { isMac } from '@/util'
++
++interface ToolbarButton {
++  key: string
++  /** i18n key; the labels already exist for the native Format / Paragraph menus. */
++  labelKey: string
++  /** Command-centre id, used only to look up the user's current accelerator. */
++  commandId?: string
++  icon?: Component
++  /** Text fallback for formats that have no icon in the icon set (B, I, U…). */
++  glyph?: string
++  glyphClass?: string
++  separatorBefore?: boolean
++  /** Inline-format buttons are disabled where muya refuses to format (tables). */
++  inline?: boolean
++  isActive?: () => boolean
++  run: () => void
++}
++
++const { t } = useI18n()
++const editorStore = useEditorStore()
++const commandCenterStore = useCommandCenterStore()
++const preferencesStore = usePreferencesStore()
++
++const { currentFile, selectionFormats, selectionAffiliation, selectionFormatsDisabled } =
++  storeToRefs(editorStore)
++const { sourceCode, formatToolbar } = storeToRefs(preferencesStore)
++
++// Source-code mode edits raw text and reading mode has no caret: the toolbar is
++// a WYSIWYG affordance, so it disappears in both. Users can also switch it off
++// entirely in Preferences → Appearance.
++const visible = computed(
++  () =>
++    formatToolbar.value &&
++    !!currentFile.value &&
++    !currentFile.value.readOnly &&
++    !sourceCode.value
++)
++
++const headingMenuOpen = ref(false)
++
++/**
++ * Accelerator hint for a command, in the user's current binding and platform
++ * notation. Resolved through the command centre, so rebinding a shortcut in
++ * Preferences updates the tooltip without a reload; an unbound command simply
++ * yields no second line.
++ */
++const shortcutOf = (commandId?: string): string => {
++  if (!commandId) return ''
++  const accelerator = commandCenterStore.getAccelerator(commandId)
++  return accelerator ? acceleratorToLabel(accelerator, isMac) : ''
++}
++
++const HEADING_ITEMS = [
++  { label: 'paragraph', i18nKey: 'menu.paragraph.paragraph', commandId: 'paragraph.paragraph' },
++  { label: 'heading 1', i18nKey: 'menu.paragraph.heading1', commandId: 'paragraph.heading-1' },
++  { label: 'heading 2', i18nKey: 'menu.paragraph.heading2', commandId: 'paragraph.heading-2' },
++  { label: 'heading 3', i18nKey: 'menu.paragraph.heading3', commandId: 'paragraph.heading-3' },
++  { label: 'heading 4', i18nKey: 'menu.paragraph.heading4', commandId: 'paragraph.heading-4' },
++  { label: 'heading 5', i18nKey: 'menu.paragraph.heading5', commandId: 'paragraph.heading-5' },
++  { label: 'heading 6', i18nKey: 'menu.paragraph.heading6', commandId: 'paragraph.heading-6' }
++] as const
++
++// `selectionAffiliation` is produced by the same `createApplicationMenuState`
++// the native Paragraph menu uses, so the keys here are its `h1`…`h6` flags.
++const currentHeadingItem = computed(() => {
++  const affiliation = selectionAffiliation.value
++  for (let level = 1; level <= 6; level++) {
++    if (affiliation[`h${level}`]) {
++      const item = HEADING_ITEMS[level]
++      if (item) return item
++    }
++  }
++  return HEADING_ITEMS[0]
++})
++
++/**
++ * Clicking a toolbar button must not move the caret out of the document: the
++ * root cancels `mousedown`, which keeps DOM focus (and muya's cached selection)
++ * on the editor. `editor-focus` is re-asserted anyway for the paths where focus
++ * was already lost, and the command runs a tick later so muya can restore the
++ * selection first.
++ */
++const dispatch = (event: 'format' | 'paragraph', payload: string): void => {
++  headingMenuOpen.value = false
++  bus.emit('editor-focus')
++  window.setTimeout(() => bus.emit(event, payload), 20)
++}
++
++const runFormat = (type: string): void => dispatch('format', type)
++const runParagraph = (label: string): void => dispatch('paragraph', label)
++
++/** Same focus dance as `dispatch`, for editor commands with a fixed payload. */
++const dispatchCommand = (event: 'undo' | 'redo'): void => {
++  headingMenuOpen.value = false
++  bus.emit('editor-focus')
++  window.setTimeout(() => bus.emit(event, event), 20)
++}
++
++const isDisabled = (button: ToolbarButton): boolean =>
++  button.inline === true && selectionFormatsDisabled.value
++
++// Command-centre ids for the inline formats. Only used to resolve accelerator
++// hints; the toolbar still dispatches the raw `format` payload.
++const FORMAT_COMMAND_IDS: Readonly<Record<string, string>> = {
++  strong: 'format.strong',
++  em: 'format.emphasis',
++  u: 'format.underline',
++  del: 'format.strike',
++  mark: 'format.highlight',
++  inline_code: 'format.inline-code',
++  inline_math: 'format.inline-math',
++  sup: 'format.superscript',
++  sub: 'format.subscript',
++  link: 'format.hyperlink',
++  image: 'format.image',
++  clear: 'format.clear-format'
++}
++
++const formatButton = (
++  key: string,
++  labelKey: string,
++  type: string,
++  options: {
++    icon?: Component
++    glyph?: string
++    glyphClass?: string
++    separatorBefore?: boolean
++    commandId?: string
++  } = {}
++): ToolbarButton => ({
++  key,
++  labelKey,
++  commandId: FORMAT_COMMAND_IDS[type],
++  inline: true,
++  isActive: () => selectionFormats.value[type] === true,
++  run: () => runFormat(type),
++  ...options
++})
++
++const buttons: ToolbarButton[] = [
++  formatButton('strong', 'menu.format.bold', 'strong', { glyph: 'B', glyphClass: 'tb-glyph-bold' }),
++  formatButton('em', 'menu.format.italic', 'em', { glyph: 'I', glyphClass: 'tb-glyph-italic' }),
++  formatButton('u', 'menu.format.underline', 'u', { glyph: 'U', glyphClass: 'tb-glyph-underline' }),
++  formatButton('del', 'menu.format.strikethrough', 'del', {
++    glyph: 'S',
++    glyphClass: 'tb-glyph-strike'
++  }),
++  formatButton('mark', 'menu.format.highlight', 'mark', { icon: Brush }),
++  formatButton('inline_code', 'menu.format.inlineCode', 'inline_code', { glyph: '</>' }),
++  formatButton('inline_math', 'menu.format.inlineMath', 'inline_math', { glyph: '∑' }),
++  formatButton('sup', 'menu.format.superscript', 'sup', { glyph: 'x²' }),
++  formatButton('sub', 'menu.format.subscript', 'sub', { glyph: 'x₂' }),
++
++  formatButton('link', 'menu.format.hyperlink', 'link', { icon: Link, separatorBefore: true }),
++  formatButton('image', 'menu.format.image', 'image', { icon: Picture }),
++
++  {
++    key: 'bullet-list',
++    labelKey: 'menu.paragraph.bulletList',
++    commandId: 'paragraph.bullet-list',
++    icon: List,
++    separatorBefore: true,
++    isActive: () => selectionAffiliation.value.ul === true,
++    run: () => runParagraph('ul-bullet')
++  },
++  {
++    key: 'order-list',
++    labelKey: 'menu.paragraph.orderedList',
++    commandId: 'paragraph.order-list',
++    icon: Sort,
++    isActive: () => selectionAffiliation.value.ol === true,
++    run: () => runParagraph('ol-order')
++  },
++  {
++    key: 'task-list',
++    labelKey: 'menu.paragraph.taskList',
++    commandId: 'paragraph.task-list',
++    icon: Finished,
++    isActive: () => selectionAffiliation.value.task === true,
++    run: () => runParagraph('ul-task')
++  },
++  {
++    key: 'blockquote',
++    labelKey: 'menu.paragraph.quoteBlock',
++    commandId: 'paragraph.quote-block',
++    icon: ChatLineSquare,
++    isActive: () => selectionAffiliation.value.blockquote === true,
++    run: () => runParagraph('blockquote')
++  },
++  {
++    key: 'code-block',
++    labelKey: 'menu.paragraph.codeFences',
++    commandId: 'paragraph.code-fence',
++    icon: Document,
++    isActive: () => selectionAffiliation.value.pre === true,
++    run: () => runParagraph('pre')
++  },
++  {
++    key: 'table',
++    labelKey: 'menu.paragraph.table',
++    commandId: 'paragraph.table',
++    icon: Grid,
++    // The desktop intercepts this label to open its rows/columns dialog.
++    run: () => runParagraph('table')
++  },
++  {
++    key: 'hr',
++    labelKey: 'menu.paragraph.horizontalRule',
++    commandId: 'paragraph.horizontal-line',
++    icon: Minus,
++    run: () => runParagraph('hr')
++  },
++
++  formatButton('clear', 'menu.format.clearFormat', 'clear', {
++    icon: Delete,
++    separatorBefore: true
++  }),
++
++  // Undo / redo are editor commands rather than inline formats, so they travel
++  // on the dedicated bus events the Edit menu uses.
++  {
++    key: 'undo',
++    labelKey: 'menu.edit.undo',
++    commandId: 'edit.undo',
++    icon: RefreshLeft,
++    separatorBefore: true,
++    run: () => dispatchCommand('undo')
++  },
++  {
++    key: 'redo',
++    labelKey: 'menu.edit.redo',
++    commandId: 'edit.redo',
++    icon: RefreshRight,
++    run: () => dispatchCommand('redo')
++  }
++]
++
++// The bar swallows mousedown to protect the selection, so the heading dropdown
++// has to close on a document-level pointer event instead of a blur.
++const closeHeadingMenu = (event: MouseEvent): void => {
++  if (!headingMenuOpen.value) return
++  const target = event.target
++  if (target instanceof Element && target.closest('.format-toolbar')) return
++  headingMenuOpen.value = false
++}
++
++const closeHeadingMenuOnEscape = (event: KeyboardEvent): void => {
++  if (event.key === 'Escape') headingMenuOpen.value = false
++}
++
++onMounted(() => {
++  document.addEventListener('mousedown', closeHeadingMenu, true)
++  document.addEventListener('keydown', closeHeadingMenuOnEscape, true)
++})
++
++onBeforeUnmount(() => {
++  document.removeEventListener('mousedown', closeHeadingMenu, true)
++  document.removeEventListener('keydown', closeHeadingMenuOnEscape, true)
++})
++</script>
++
++<style scoped>
++.format-toolbar {
++  flex: 0 0 auto;
++  display: flex;
++  justify-content: center;
++  padding: 4px 8px 0;
++  user-select: none;
++  position: relative;
++  z-index: 1;
++}
++.format-toolbar-inner {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  justify-content: center;
++  gap: 1px;
++  max-width: 100%;
++  padding: 2px 4px;
++  /* No `overflow` here: it would clip the absolutely positioned heading menu.
++     Narrow panes wrap onto a second row instead of scrolling. */
++  border: 1px solid var(--floatBorderColor);
++  border-radius: 8px;
++  background: var(--floatBgColor);
++  box-shadow: 0 1px 3px var(--floatShadow, rgba(0, 0, 0, 0.12));
++}
++.tb-heading {
++  position: relative;
++  flex: 0 0 auto;
++}
++.tb-heading-button {
++  width: auto;
++  min-width: 84px;
++  padding: 0 6px;
++  gap: 2px;
++}
++.tb-heading-text {
++  font-size: 12px;
++  overflow: hidden;
++  white-space: nowrap;
++  text-overflow: ellipsis;
++}
++.tb-caret {
++  flex: 0 0 auto;
++  opacity: 0.7;
++}
++.tb-heading-menu {
++  position: absolute;
++  top: calc(100% + 4px);
++  left: 0;
++  z-index: 10;
++  min-width: 176px;
++  padding: 4px;
++  border: 1px solid var(--floatBorderColor);
++  border-radius: 6px;
++  background: var(--floatBgColor);
++  box-shadow: 0 4px 12px var(--floatShadow, rgba(0, 0, 0, 0.12));
++}
++.tb-heading-item {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 16px;
++  width: 100%;
++  padding: 5px 8px;
++  border: none;
++  border-radius: 4px;
++  background: transparent;
++  color: var(--editorColor80);
++  font-size: 12px;
++  text-align: left;
++  white-space: nowrap;
++  cursor: pointer;
++  &:hover {
++    background: var(--floatHoverColor);
++  }
++  &.active {
++    color: var(--themeColor);
++    background: var(--themeColor10);
++  }
++}
++.tb-heading-item-label {
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++.tb-heading-item-shortcut {
++  flex: 0 0 auto;
++  opacity: 0.6;
++  font-size: 11px;
++}
++.tb-divider {
++  flex: 0 0 auto;
++  width: 1px;
++  height: 14px;
++  margin: 0 3px;
++  background: var(--floatBorderColor);
++}
++.tb-btn {
++  display: inline-flex;
++  flex: 0 0 auto;
++  align-items: center;
++  justify-content: center;
++  width: 26px;
++  height: 24px;
++  padding: 0;
++  border: none;
++  border-radius: 4px;
++  background: transparent;
++  color: var(--iconColor);
++  cursor: pointer;
++  transition: background-color 0.15s ease, color 0.15s ease;
++  &:hover {
++    background: var(--floatHoverColor);
++    color: var(--editorColor);
++  }
++  &.active {
++    color: var(--themeColor);
++    background: var(--themeColor10);
++  }
++  &:disabled {
++    opacity: 0.35;
++    cursor: default;
++    background: transparent;
++    color: var(--iconColor);
++  }
++}
++.tb-glyph {
++  font-size: 12px;
++  line-height: 1;
++}
++.tb-glyph-bold {
++  font-weight: 700;
++}
++.tb-glyph-italic {
++  font-style: italic;
++  font-family: Georgia, 'Times New Roman', serif;
++}
++.tb-glyph-underline {
++  text-decoration: underline;
++}
++.tb-glyph-strike {
++  text-decoration: line-through;
++}
++</style>
+diff --git a/packages/desktop/src/renderer/src/components/iconTooltip/index.vue b/packages/desktop/src/renderer/src/components/iconTooltip/index.vue
+index cf88a24..8d954ed 100644
+--- a/packages/desktop/src/renderer/src/components/iconTooltip/index.vue
++++ b/packages/desktop/src/renderer/src/components/iconTooltip/index.vue
+@@ -1,7 +1,7 @@
+ <template>
+   <el-tooltip
+     ref="tooltipRef"
+-    :content="content"
++    :content="tooltipContent"
+     :placement="placement"
+     :trigger-keys="TRIGGER_KEYS"
+     :show-after="HOVER_DELAY"
+@@ -22,13 +22,24 @@
+  * el-tooltip overwrites its trigger's aria-expanded/haspopup/controls; wrap menu
+  * and disclosure buttons in a non-focusable span to preserve their state.
+  */
+-import { ref, onBeforeUnmount } from 'vue'
++import { computed, ref, onBeforeUnmount } from 'vue'
+ import type { Placement, TooltipInstance } from 'element-plus'
+ import { isMac } from '@/util'
+ 
+-withDefaults(defineProps<{ content: string; placement?: Placement }>(), {
+-  placement: 'bottom'
+-})
++const props = withDefaults(
++  defineProps<{ content: string; shortcut?: string; placement?: Placement }>(),
++  {
++    placement: 'bottom',
++    shortcut: ''
++  }
++)
++
++// Same two-line shape as muya's floating toolbar (`title="加粗\nCtrl+B"`), so the
++// shortcut hint reads identically in both surfaces. The popper uses
++// `white-space: pre-line` for the break.
++const tooltipContent = computed(() =>
++  props.shortcut ? `${props.content}\n${props.shortcut}` : props.content
++)
+ 
+ // el-tooltip toggles itself on Enter/Space keydown and calls preventDefault,
+ // which would cancel the button's own click.
+@@ -66,6 +77,8 @@ onBeforeUnmount(stopListeningForEscape)
+   box-shadow: var(--floatShadow);
+   font-size: 12px;
+   line-height: 1.5;
++  /* Renders the shortcut hint as a second line, matching muya's native title. */
++  white-space: pre-line;
+ }
+ 
+ body.dark .el-popper.mt-icon-tooltip {
+diff --git a/packages/desktop/src/renderer/src/prefComponents/general/index.vue b/packages/desktop/src/renderer/src/prefComponents/general/index.vue
+index 00e6648..4a4f97e 100644
+--- a/packages/desktop/src/renderer/src/prefComponents/general/index.vue
++++ b/packages/desktop/src/renderer/src/prefComponents/general/index.vue
+@@ -88,6 +88,13 @@
+           :bool="hideScrollbar"
+           :on-change="(value) => onSelectChange('hideScrollbar', value)"
+         />
++        <bool
++          v-if="show('windowAppearance')"
++          id="setting-formatToolbar"
++          :description="preferenceLabel('formatToolbar')"
++          :bool="formatToolbar"
++          :on-change="(value) => onSelectChange('formatToolbar', value)"
++        />
+         <bool
+           v-if="show('windowAppearance')"
+           id="setting-smoothScrolling"
+@@ -280,6 +287,7 @@ const {
+   openFolderInNewWindow,
+   zoom,
+   hideScrollbar,
++  formatToolbar,
+   smoothScrolling,
+   wordWrapInToc,
+   tocPosition,
+diff --git a/packages/desktop/src/renderer/src/prefComponents/registry.ts b/packages/desktop/src/renderer/src/prefComponents/registry.ts
+index d2e06a5..743befd 100644
+--- a/packages/desktop/src/renderer/src/prefComponents/registry.ts
++++ b/packages/desktop/src/renderer/src/prefComponents/registry.ts
+@@ -38,6 +38,10 @@ export const preferenceDefinitions: Record<string, PreferenceDefinition> = {
+     "category": "appearance",
+     "label": "preferences.general.window.hideScrollbars"
+   },
++  "formatToolbar": {
++    "category": "appearance",
++    "label": "preferences.general.window.formatToolbar"
++  },
+   "smoothScrolling": {
+     "category": "appearance",
+     "label": "preferences.general.window.smoothScrolling",
+diff --git a/packages/desktop/src/renderer/src/store/editor.ts b/packages/desktop/src/renderer/src/store/editor.ts
+index da7b3ea..781167a 100644
+--- a/packages/desktop/src/renderer/src/store/editor.ts
++++ b/packages/desktop/src/renderer/src/store/editor.ts
+@@ -136,6 +136,17 @@ export interface EditorState {
+   // Heading the cursor is inside, for the TOC highlight; null above the first.
+   activeHeadingSlug: string | null
+   selectionWordCount: FileWordCount | null
++  // Inline formats covering the current selection (`strong`, `em`, `mark`…),
++  // flattened from muya's `html_tag` tokens the same way the native Format menu
++  // is. The format toolbar reads this to paint its active buttons.
++  selectionFormats: Record<string, boolean>
++  // Ancestor block types of the caret (`h2`, `ul`, `blockquote`…), already
++  // collapsed by `createApplicationMenuState` for the Paragraph menu. Shared
++  // with the format toolbar so both surfaces agree on what is "current".
++  selectionAffiliation: Record<string, boolean>
++  // Table / diagram / code-fence selections: muya refuses inline formatting
++  // there, so the toolbar disables those buttons instead of no-oping.
++  selectionFormatsDisabled: boolean
+ }
+ 
+ const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+@@ -159,7 +170,10 @@ export const useEditorStore = defineStore('editor', {
+     listToc: [], // Used for equal check and for searching for the correct github-slug to jump to
+     toc: [],
+     activeHeadingSlug: null,
+-    selectionWordCount: null
++    selectionWordCount: null,
++    selectionFormats: {},
++    selectionAffiliation: {},
++    selectionFormatsDisabled: false
+   }),
+ 
+   getters: {
+@@ -1193,11 +1207,17 @@ export const useEditorStore = defineStore('editor', {
+         this.currentFile.searchMatches.selectedText = ''
+       }
+ 
++      // Build the menu state once and reuse it for the in-app format toolbar, so
++      // both surfaces report the same block context (and cannot drift apart).
++      const menuState = createApplicationMenuState(changes)
++      this.selectionAffiliation = menuState.affiliation
++      this.selectionFormatsDisabled = menuState.isDisabled
++
+       const { windowId } = window.marktext?.env ?? { windowId: -1 }
+       window.electron.ipcRenderer.send(
+         'mt::editor-selection-changed',
+         windowId,
+-        createApplicationMenuState(changes)
++        menuState
+       )
+     },
+ 
+@@ -1217,11 +1237,19 @@ export const useEditorStore = defineStore('editor', {
+     },
+ 
+     SELECTION_FORMATS(formats: SelectionFormat[]): void {
++      const state = createSelectionFormatState(formats)
++
++      // Keep a local copy for the format toolbar, but send the raw object: reads
++      // of `this.selectionFormats` return a reactive Proxy, and proxies are not
++      // structured-cloneable, so passing one over IPC throws
++      // "An object could not be cloned" on every caret move.
++      this.selectionFormats = state
++
+       const { windowId } = window.marktext?.env ?? { windowId: -1 }
+       window.electron.ipcRenderer.send(
+         'mt::update-format-menu',
+         windowId,
+-        createSelectionFormatState(formats)
++        state
+       )
+     },
+ 
+diff --git a/packages/desktop/src/renderer/src/store/preferences.ts b/packages/desktop/src/renderer/src/store/preferences.ts
+index 1bd2cbc..13d9333 100644
+--- a/packages/desktop/src/renderer/src/store/preferences.ts
++++ b/packages/desktop/src/renderer/src/store/preferences.ts
+@@ -25,6 +25,7 @@ export interface PreferencesState {
+   openFolderInNewWindow: boolean
+   zoom: number
+   hideScrollbar: boolean
++  formatToolbar: boolean
+   smoothScrolling: boolean
+   wordWrapInToc: boolean
+   tocPosition: 'left' | 'right'
+@@ -151,6 +152,7 @@ export const usePreferencesStore = defineStore('preferences', {
+     openFolderInNewWindow: false,
+     zoom: 1.0,
+     hideScrollbar: false,
++    formatToolbar: true,
+     smoothScrolling: true,
+     wordWrapInToc: false,
+     tocPosition: 'left',
+diff --git a/packages/desktop/src/shared/preferences/schema.json b/packages/desktop/src/shared/preferences/schema.json
+index e4e29eb..a0b3bff 100644
+--- a/packages/desktop/src/shared/preferences/schema.json
++++ b/packages/desktop/src/shared/preferences/schema.json
+@@ -37,6 +37,11 @@
+     "type": "boolean",
+     "default": false
+   },
++  "formatToolbar": {
++    "description": "General--Whether to show the formatting toolbar above the editor.",
++    "type": "boolean",
++    "default": true
++  },
+   "smoothScrolling": {
+     "description": "Appearance--Animate wheel scrolling. Restart MarkText to apply changes.",
+     "type": "boolean",
+diff --git a/packages/desktop/src/shared/types/preferences.ts b/packages/desktop/src/shared/types/preferences.ts
+index d0e1edb..2918a7c 100644
+--- a/packages/desktop/src/shared/types/preferences.ts
++++ b/packages/desktop/src/shared/types/preferences.ts
+@@ -34,6 +34,7 @@ export interface UserPreferences extends RecoveryPreferences {
+   openFolderInNewWindow: boolean
+   zoom: number
+   hideScrollbar: boolean
++  formatToolbar: boolean
+   smoothScrolling: boolean
+   wordWrapInToc: boolean
+   tocPosition: 'left' | 'right'
+diff --git a/packages/desktop/static/locales/de.json b/packages/desktop/static/locales/de.json
+index f3923d9..4a1c0c2 100644
+--- a/packages/desktop/static/locales/de.json
++++ b/packages/desktop/static/locales/de.json
+@@ -118,6 +118,7 @@
+       "view": "Ansicht",
+       "toggleSidebar": "Seitenleiste umschalten",
+       "toggleTabbar": "Tab-Leiste umschalten",
++      "formatToolbar": "Formatierungsleiste",
+       "commandPalette": "Befehlspalette",
+       "sourceCodeMode": "Quellcode-Modus",
+       "typewriterMode": "Schreibmaschinen-Modus",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Ordner in neuem Fenster öffnen",
+         "zoom": "Zoom",
+         "openFilesInNewWindowNote": "Wenn aktiviert, werden Dateien in einem neuen Fenster geöffnet. Andernfalls werden sie in Tabs im aktuellen Fenster geöffnet.",
+-        "openFoldersInNewWindowNote": "Wenn aktiviert, werden Ordner in einem neuen Fenster geöffnet. Andernfalls ersetzen sie den Ordner im aktuellen Fenster."
++        "openFoldersInNewWindowNote": "Wenn aktiviert, werden Ordner in einem neuen Fenster geöffnet. Andernfalls ersetzen sie den Ordner im aktuellen Fenster.",
++        "formatToolbar": "Formatierungsleiste"
+       },
+       "startup": {
+         "title": "Start und Wiederherstellung",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Inhaltsverzeichnis: Alle ausklappen",
+       "toggleToc": "Inhaltsverzeichnis umschalten",
+       "toggleTabbar": "Tab-Leiste umschalten",
++      "toggleFormatToolbar": "Formatierungsleiste umschalten",
+       "toggleDevTools": "Entwicklertools umschalten",
+       "devReload": "Entwickler-Neuladen",
+       "reloadImages": "Bilder neu laden",
+diff --git a/packages/desktop/static/locales/en.json b/packages/desktop/static/locales/en.json
+index 9e9d6dd..7fe8116 100644
+--- a/packages/desktop/static/locales/en.json
++++ b/packages/desktop/static/locales/en.json
+@@ -118,6 +118,7 @@
+       "view": "View",
+       "toggleSidebar": "Toggle Sidebar",
+       "toggleTabbar": "Toggle Tabbar",
++      "formatToolbar": "Formatting toolbar",
+       "commandPalette": "Command Palette",
+       "sourceCodeMode": "Source Code Mode",
+       "typewriterMode": "Typewriter Mode",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Open folders in new window",
+         "zoom": "Zoom",
+         "openFilesInNewWindowNote": "When enabled, files open in a new window. When disabled, they open in tabs in the current window.",
+-        "openFoldersInNewWindowNote": "When enabled, folders open in a new window. When disabled, they replace the folder in the current window."
++        "openFoldersInNewWindowNote": "When enabled, folders open in a new window. When disabled, they replace the folder in the current window.",
++        "formatToolbar": "Formatting toolbar"
+       },
+       "startup": {
+         "title": "Startup and recovery",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Outline: Expand All",
+       "toggleToc": "Toggle Table of Contents",
+       "toggleTabbar": "Toggle Tab Bar",
++      "toggleFormatToolbar": "Toggle formatting toolbar",
+       "toggleDevTools": "Toggle Developer Tools",
+       "devReload": "Developer Reload",
+       "reloadImages": "Reload Images",
+diff --git a/packages/desktop/static/locales/es.json b/packages/desktop/static/locales/es.json
+index 6606408..ee1154a 100644
+--- a/packages/desktop/static/locales/es.json
++++ b/packages/desktop/static/locales/es.json
+@@ -118,6 +118,7 @@
+       "view": "Ver",
+       "toggleSidebar": "Alternar Barra Lateral",
+       "toggleTabbar": "Alternar Barra de Pestañas",
++      "formatToolbar": "Barra de formato",
+       "commandPalette": "Paleta de Comandos",
+       "sourceCodeMode": "Modo Código Fuente",
+       "typewriterMode": "Modo Máquina de Escribir",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Abrir carpetas en nueva ventana",
+         "zoom": "Zoom",
+         "openFilesInNewWindowNote": "Si se activa, los archivos se abren en una ventana nueva. Si se desactiva, se abren en pestañas de la ventana actual.",
+-        "openFoldersInNewWindowNote": "Si se activa, las carpetas se abren en una ventana nueva. Si se desactiva, reemplazan la carpeta de la ventana actual."
++        "openFoldersInNewWindowNote": "Si se activa, las carpetas se abren en una ventana nueva. Si se desactiva, reemplazan la carpeta de la ventana actual.",
++        "formatToolbar": "Barra de formato"
+       },
+       "startup": {
+         "title": "Inicio y recuperación",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Tabla de Contenidos: Expandir todo",
+       "toggleToc": "Alternar Tabla de Contenidos",
+       "toggleTabbar": "Alternar Barra de Pestañas",
++      "toggleFormatToolbar": "Alternar barra de formato",
+       "toggleDevTools": "Alternar Herramientas de Desarrollador",
+       "devReload": "Recarga de Desarrollador",
+       "reloadImages": "Recargar Imágenes",
+diff --git a/packages/desktop/static/locales/fr.json b/packages/desktop/static/locales/fr.json
+index c5f61a6..4af727c 100644
+--- a/packages/desktop/static/locales/fr.json
++++ b/packages/desktop/static/locales/fr.json
+@@ -118,6 +118,7 @@
+       "view": "Affichage",
+       "toggleSidebar": "Basculer la barre latérale",
+       "toggleTabbar": "Basculer la barre d'onglets",
++      "formatToolbar": "Barre de mise en forme",
+       "commandPalette": "Palette de commandes",
+       "sourceCodeMode": "Mode code source",
+       "typewriterMode": "Mode machine à écrire",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Ouvrir les dossiers dans une nouvelle fenêtre",
+         "zoom": "Zoom",
+         "openFilesInNewWindowNote": "Si cette option est activée, les fichiers s’ouvrent dans une nouvelle fenêtre. Sinon, ils s’ouvrent dans des onglets de la fenêtre actuelle.",
+-        "openFoldersInNewWindowNote": "Si cette option est activée, les dossiers s’ouvrent dans une nouvelle fenêtre. Sinon, ils remplacent le dossier de la fenêtre actuelle."
++        "openFoldersInNewWindowNote": "Si cette option est activée, les dossiers s’ouvrent dans une nouvelle fenêtre. Sinon, ils remplacent le dossier de la fenêtre actuelle.",
++        "formatToolbar": "Barre de mise en forme"
+       },
+       "startup": {
+         "title": "Démarrage et restauration",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Table des matières: Tout développer",
+       "toggleToc": "Basculer la table des matières",
+       "toggleTabbar": "Basculer la barre d'onglets",
++      "toggleFormatToolbar": "Afficher ou masquer la barre de mise en forme",
+       "toggleDevTools": "Basculer les outils de développement",
+       "devReload": "Rechargement développeur",
+       "reloadImages": "Recharger les images",
+diff --git a/packages/desktop/static/locales/it.json b/packages/desktop/static/locales/it.json
+index 07ed1f1..2a6c51f 100644
+--- a/packages/desktop/static/locales/it.json
++++ b/packages/desktop/static/locales/it.json
+@@ -118,6 +118,7 @@
+       "view": "Visualizza",
+       "toggleSidebar": "Mostra/nascondi barra laterale",
+       "toggleTabbar": "Mostra/nascondi barra delle schede",
++      "formatToolbar": "Barra di formattazione",
+       "commandPalette": "Elenco dei comandi",
+       "sourceCodeMode": "Modalità codice sorgente",
+       "typewriterMode": "Modalità macchina da scrivere",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Apri le cartelle in una nuova finestra",
+         "zoom": "Zoom",
+         "openFilesInNewWindowNote": "Se attivata, i file si aprono in una nuova finestra. Altrimenti, si aprono in schede della finestra corrente.",
+-        "openFoldersInNewWindowNote": "Se attivata, le cartelle si aprono in una nuova finestra. Altrimenti, sostituiscono la cartella nella finestra corrente."
++        "openFoldersInNewWindowNote": "Se attivata, le cartelle si aprono in una nuova finestra. Altrimenti, sostituiscono la cartella nella finestra corrente.",
++        "formatToolbar": "Barra di formattazione"
+       },
+       "startup": {
+         "title": "Avvio e ripristino",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Sommario: espandi tutto",
+       "toggleToc": "Attiva/disattiva sommario",
+       "toggleTabbar": "Attiva/disattiva barra delle schede",
++      "toggleFormatToolbar": "Mostra o nascondi la barra di formattazione",
+       "toggleDevTools": "Attiva/disattiva strumenti di sviluppo",
+       "devReload": "Ricarica strumenti di sviluppo",
+       "reloadImages": "Ricarica immagini",
+diff --git a/packages/desktop/static/locales/ja.json b/packages/desktop/static/locales/ja.json
+index 8f090dc..f4b11dc 100644
+--- a/packages/desktop/static/locales/ja.json
++++ b/packages/desktop/static/locales/ja.json
+@@ -118,6 +118,7 @@
+       "view": "表示",
+       "toggleSidebar": "サイドバーの切り替え",
+       "toggleTabbar": "タブバーの切り替え",
++      "formatToolbar": "書式ツールバー",
+       "commandPalette": "コマンドパレット",
+       "sourceCodeMode": "ソースコードモード",
+       "typewriterMode": "タイプライターモード",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "新しいウィンドウでフォルダーを開く",
+         "zoom": "ズーム",
+         "openFilesInNewWindowNote": "有効にすると、ファイルを新しいウィンドウで開きます。無効にすると、現在のウィンドウのタブで開きます。",
+-        "openFoldersInNewWindowNote": "有効にすると、フォルダーを新しいウィンドウで開きます。無効にすると、現在のウィンドウのフォルダーを置き換えて開きます。"
++        "openFoldersInNewWindowNote": "有効にすると、フォルダーを新しいウィンドウで開きます。無効にすると、現在のウィンドウのフォルダーを置き換えて開きます。",
++        "formatToolbar": "書式ツールバー"
+       },
+       "startup": {
+         "title": "起動と復元",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "目次：すべて展開",
+       "toggleToc": "目次の切り替え",
+       "toggleTabbar": "タブバーの切り替え",
++      "toggleFormatToolbar": "書式ツールバーの切り替え",
+       "toggleDevTools": "開発者ツールの切り替え",
+       "devReload": "開発者を再読み込み",
+       "reloadImages": "画像を再読み込み",
+diff --git a/packages/desktop/static/locales/ko.json b/packages/desktop/static/locales/ko.json
+index 140266e..5b05d82 100644
+--- a/packages/desktop/static/locales/ko.json
++++ b/packages/desktop/static/locales/ko.json
+@@ -118,6 +118,7 @@
+       "view": "보기",
+       "toggleSidebar": "사이드바 토글",
+       "toggleTabbar": "탭바 토글",
++      "formatToolbar": "서식 도구 모음",
+       "commandPalette": "명령 팔레트",
+       "sourceCodeMode": "소스 코드 모드",
+       "typewriterMode": "타자기 모드",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "새 창에서 폴더 열기",
+         "zoom": "확대/축소",
+         "openFilesInNewWindowNote": "켜면 파일을 새 창에서 엽니다. 끄면 현재 창의 탭에서 엽니다.",
+-        "openFoldersInNewWindowNote": "켜면 폴더를 새 창에서 엽니다. 끄면 현재 창의 폴더를 바꿔서 엽니다."
++        "openFoldersInNewWindowNote": "켜면 폴더를 새 창에서 엽니다. 끄면 현재 창의 폴더를 바꿔서 엽니다.",
++        "formatToolbar": "서식 도구 모음"
+       },
+       "startup": {
+         "title": "시작 및 복원",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "목차: 모두 펼치기",
+       "toggleToc": "목차 토글",
+       "toggleTabbar": "탭바 토글",
++      "toggleFormatToolbar": "서식 도구 모음 전환",
+       "toggleDevTools": "개발자 도구 토글",
+       "devReload": "개발자 새로고침",
+       "reloadImages": "이미지 새로고침",
+diff --git a/packages/desktop/static/locales/nl.json b/packages/desktop/static/locales/nl.json
+index 0f46d4c..b575ad0 100644
+--- a/packages/desktop/static/locales/nl.json
++++ b/packages/desktop/static/locales/nl.json
+@@ -118,6 +118,7 @@
+       "view": "Weergave",
+       "toggleSidebar": "Zijbalk in-/uitschakelen",
+       "toggleTabbar": "Tabbalk in-/uitschakelen",
++      "formatToolbar": "Opmaakwerkbalk",
+       "commandPalette": "Opdrachtpalet",
+       "sourceCodeMode": "Broncodeweergave",
+       "typewriterMode": "Typemachinestand",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Mappen in nieuw venster openen",
+         "zoom": "Zoom",
+         "openFilesInNewWindowNote": "Indien ingeschakeld, openen bestanden in een nieuw venster. Anders openen ze in tabbladen in het huidige venster.",
+-        "openFoldersInNewWindowNote": "Indien ingeschakeld, openen mappen in een nieuw venster. Anders vervangen ze de map in het huidige venster."
++        "openFoldersInNewWindowNote": "Indien ingeschakeld, openen mappen in een nieuw venster. Anders vervangen ze de map in het huidige venster.",
++        "formatToolbar": "Opmaakwerkbalk"
+       },
+       "startup": {
+         "title": "Opstarten en herstellen",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Inhoudsopgave: Alles uitklappen",
+       "toggleToc": "Inhoudsopgave in-/uitschakelen",
+       "toggleTabbar": "Tabbalk in-/uitschakelen",
++      "toggleFormatToolbar": "Opmaakwerkbalk in-/uitschakelen",
+       "toggleDevTools": "Ontwikkelaarshulpmiddelen in-/uitschakelen",
+       "devReload": "Ontwikkelaar herladen",
+       "reloadImages": "Afbeeldingen herladen",
+diff --git a/packages/desktop/static/locales/pl.json b/packages/desktop/static/locales/pl.json
+index 44bbd30..bb39123 100644
+--- a/packages/desktop/static/locales/pl.json
++++ b/packages/desktop/static/locales/pl.json
+@@ -118,6 +118,7 @@
+       "view": "Widok",
+       "toggleSidebar": "Przełącz pasek boczny",
+       "toggleTabbar": "Przełącz pasek kart",
++      "formatToolbar": "Pasek formatowania",
+       "commandPalette": "Paleta poleceń",
+       "sourceCodeMode": "Tryb kodu źródłowego",
+       "typewriterMode": "Tryb maszyny do pisania",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Otwieraj foldery w nowym oknie",
+         "zoom": "Powiększenie",
+         "openFilesInNewWindowNote": "Po włączeniu pliki otwierają się w nowym oknie. Po wyłączeniu otwierają się w kartach bieżącego okna.",
+-        "openFoldersInNewWindowNote": "Po włączeniu foldery otwierają się w nowym oknie. Po wyłączeniu zastępują folder w bieżącym oknie."
++        "openFoldersInNewWindowNote": "Po włączeniu foldery otwierają się w nowym oknie. Po wyłączeniu zastępują folder w bieżącym oknie.",
++        "formatToolbar": "Pasek formatowania"
+       },
+       "startup": {
+         "title": "Uruchamianie i przywracanie",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Konspekt: rozwiń wszystko",
+       "toggleToc": "Przełącz spis treści",
+       "toggleTabbar": "Przełącz pasek kart",
++      "toggleFormatToolbar": "Przełącz pasek formatowania",
+       "toggleDevTools": "Przełącz narzędzia deweloperskie",
+       "devReload": "Przeładowanie deweloperskie",
+       "reloadImages": "Wczytaj ponownie obrazy",
+diff --git a/packages/desktop/static/locales/pt.json b/packages/desktop/static/locales/pt.json
+index c299fb1..a8f120d 100644
+--- a/packages/desktop/static/locales/pt.json
++++ b/packages/desktop/static/locales/pt.json
+@@ -118,6 +118,7 @@
+       "view": "Visualizar",
+       "toggleSidebar": "Alternar Barra Lateral",
+       "toggleTabbar": "Alternar Barra de Abas",
++      "formatToolbar": "Barra de formatação",
+       "commandPalette": "Paleta de Comandos",
+       "sourceCodeMode": "Modo Código Fonte",
+       "typewriterMode": "Modo Máquina de Escrever",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Abrir pastas em nova janela",
+         "zoom": "Zoom",
+         "openFilesInNewWindowNote": "Quando ativado, os ficheiros abrem numa nova janela. Quando desativado, abrem em separadores na janela atual.",
+-        "openFoldersInNewWindowNote": "Quando ativado, as pastas abrem numa nova janela. Quando desativado, substituem a pasta na janela atual."
++        "openFoldersInNewWindowNote": "Quando ativado, as pastas abrem numa nova janela. Quando desativado, substituem a pasta na janela atual.",
++        "formatToolbar": "Barra de formatação"
+       },
+       "startup": {
+         "title": "Arranque e recuperação",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Índice: Expandir tudo",
+       "toggleToc": "Alternar Índice",
+       "toggleTabbar": "Alternar Barra de Abas",
++      "toggleFormatToolbar": "Alternar barra de formatação",
+       "toggleDevTools": "Alternar Ferramentas de Desenvolvedor",
+       "devReload": "Recarregar Desenvolvedor",
+       "reloadImages": "Recarregar Imagens",
+diff --git a/packages/desktop/static/locales/ru.json b/packages/desktop/static/locales/ru.json
+index 30d3738..8e69469 100644
+--- a/packages/desktop/static/locales/ru.json
++++ b/packages/desktop/static/locales/ru.json
+@@ -118,6 +118,7 @@
+       "view": "Вид",
+       "toggleSidebar": "Боковая панель",
+       "toggleTabbar": "Показать/скрыть панель вкладок",
++      "formatToolbar": "Панель форматирования",
+       "commandPalette": "Палитра команд",
+       "sourceCodeMode": "Режим исходного кода",
+       "typewriterMode": "Режим печатной машинки",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Открывать папки в новом окне",
+         "zoom": "Масштаб",
+         "openFilesInNewWindowNote": "Если включено, файлы открываются в новом окне. Если выключено, они открываются во вкладках текущего окна.",
+-        "openFoldersInNewWindowNote": "Если включено, папки открываются в новом окне. Если выключено, они заменяют папку в текущем окне."
++        "openFoldersInNewWindowNote": "Если включено, папки открываются в новом окне. Если выключено, они заменяют папку в текущем окне.",
++        "formatToolbar": "Панель форматирования"
+       },
+       "startup": {
+         "title": "Запуск и восстановление",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "Оглавление: Развернуть всё",
+       "toggleToc": "Переключить оглавление",
+       "toggleTabbar": "Переключить панель вкладок",
++      "toggleFormatToolbar": "Переключить панель форматирования",
+       "toggleDevTools": "Переключить инструменты разработчика",
+       "devReload": "Перезагрузка разработчика",
+       "reloadImages": "Обновить изображения",
+diff --git a/packages/desktop/static/locales/tr.json b/packages/desktop/static/locales/tr.json
+index 3bd460f..c4d56f1 100644
+--- a/packages/desktop/static/locales/tr.json
++++ b/packages/desktop/static/locales/tr.json
+@@ -118,6 +118,7 @@
+       "view": "Görünüm",
+       "toggleSidebar": "Kenar Çubuğunu Aç/Kapat",
+       "toggleTabbar": "Sekme Çubuğunu Aç/Kapat",
++      "formatToolbar": "Biçimlendirme araç çubuğu",
+       "commandPalette": "Komut Paleti",
+       "sourceCodeMode": "Kaynak Kod Modu",
+       "typewriterMode": "Daktilo Modu",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "Klasörleri yeni pencerede aç",
+         "zoom": "Yakınlaştırma",
+         "openFilesInNewWindowNote": "Etkinleştirildiğinde dosyalar yeni bir pencerede açılır. Devre dışı bırakıldığında geçerli pencerenin sekmelerinde açılır.",
+-        "openFoldersInNewWindowNote": "Etkinleştirildiğinde klasörler yeni bir pencerede açılır. Devre dışı bırakıldığında geçerli penceredeki klasörün yerini alır."
++        "openFoldersInNewWindowNote": "Etkinleştirildiğinde klasörler yeni bir pencerede açılır. Devre dışı bırakıldığında geçerli penceredeki klasörün yerini alır.",
++        "formatToolbar": "Biçimlendirme araç çubuğu"
+       },
+       "startup": {
+         "title": "Başlangıç ve kurtarma",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "İçindekiler: Tümünü genişlet",
+       "toggleToc": "İçindekileri Aç/Kapat",
+       "toggleTabbar": "Sekme Çubuğunu Aç/Kapat",
++      "toggleFormatToolbar": "Biçimlendirme araç çubuğunu aç/kapat",
+       "toggleDevTools": "Geliştirici Araçlarını Aç/Kapat",
+       "devReload": "Geliştirici Yeniden Yükleme",
+       "reloadImages": "Görselleri Yeniden Yükle",
+diff --git a/packages/desktop/static/locales/zh-CN.json b/packages/desktop/static/locales/zh-CN.json
+index 07c2e3e..ee18f28 100644
+--- a/packages/desktop/static/locales/zh-CN.json
++++ b/packages/desktop/static/locales/zh-CN.json
+@@ -118,6 +118,7 @@
+       "view": "视图",
+       "toggleSidebar": "切换侧边栏",
+       "toggleTabbar": "切换标签栏",
++      "formatToolbar": "格式工具栏",
+       "commandPalette": "命令面板",
+       "sourceCodeMode": "源码模式",
+       "typewriterMode": "打字机模式",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "在新窗口中打开文件夹",
+         "zoom": "缩放",
+         "openFilesInNewWindowNote": "启用后，文件在新窗口中打开；关闭后，在当前窗口的标签页中打开。",
+-        "openFoldersInNewWindowNote": "启用后，文件夹在新窗口中打开；关闭后，在当前窗口中打开并替换当前文件夹。"
++        "openFoldersInNewWindowNote": "启用后，文件夹在新窗口中打开；关闭后，在当前窗口中打开并替换当前文件夹。",
++        "formatToolbar": "格式工具栏"
+       },
+       "startup": {
+         "title": "启动与恢复",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "大纲：全部展开",
+       "toggleToc": "切换目录",
+       "toggleTabbar": "切换标签栏",
++      "toggleFormatToolbar": "切换格式工具栏",
+       "toggleDevTools": "切换开发者工具",
+       "actualSize": "实际大小",
+       "devToggleDeveloperTools": "切换开发者工具",
+diff --git a/packages/desktop/static/locales/zh-TW.json b/packages/desktop/static/locales/zh-TW.json
+index 7de5c90..e18e62d 100644
+--- a/packages/desktop/static/locales/zh-TW.json
++++ b/packages/desktop/static/locales/zh-TW.json
+@@ -118,6 +118,7 @@
+       "view": "檢視",
+       "toggleSidebar": "切換側邊欄",
+       "toggleTabbar": "切換標籤欄",
++      "formatToolbar": "格式工具列",
+       "commandPalette": "命令面板",
+       "sourceCodeMode": "原始碼模式",
+       "typewriterMode": "打字機模式",
+@@ -442,7 +443,8 @@
+         "openFoldersInNewWindow": "在新視窗中開啟資料夾",
+         "zoom": "縮放",
+         "openFilesInNewWindowNote": "啟用後，檔案會在新視窗中開啟；停用後，會在目前視窗的分頁中開啟。",
+-        "openFoldersInNewWindowNote": "啟用後，資料夾會在新視窗中開啟；停用後，會在目前視窗中開啟並取代目前的資料夾。"
++        "openFoldersInNewWindowNote": "啟用後，資料夾會在新視窗中開啟；停用後，會在目前視窗中開啟並取代目前的資料夾。",
++        "formatToolbar": "格式工具列"
+       },
+       "startup": {
+         "title": "啟動與還原",
+@@ -889,6 +891,7 @@
+       "outlineExpandAll": "大綱：全部展開",
+       "toggleToc": "切換目錄",
+       "toggleTabbar": "切換標籤欄",
++      "toggleFormatToolbar": "切換格式工具列",
+       "toggleDevTools": "切換開發者工具",
+       "devReload": "開發者重新載入",
+       "reloadImages": "重新載入圖片",

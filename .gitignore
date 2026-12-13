@@ -1,0 +1,9 @@
+dist/
+node_modules/
+installer/*.exe
+installer/app.ico
+docs/icon.png
+patch/payload/
+*.bak
+*.asar
+out.prev/
