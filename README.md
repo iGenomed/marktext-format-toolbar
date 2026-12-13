@@ -53,7 +53,7 @@ Caveat: the first change is a perceived-speed fix, not a measured reduction of t
 Electron loads the renderer from `resources/app.asar`. The installer rewrites that archive in place:
 1. Reads the asar header (JSON index) and verifies the MarkText version.
 2. Backs up the archive to `app.asar.mt-toolbar.bak` (once).
-3. Replaces 112 files (renderer chunks, main bundle, locale files) and drops 82 stale chunks.
+3. Replaces 84 files inside the archive (main bundle + renderer chunks, 14.80 MB) and drops 82 stale chunks; 14 locale files are written to `resources/static/locales/` instead, because that is where MarkText actually reads them from at runtime.
 4. Recomputes per-file SHA-256 integrity blocks, so Electron's asar integrity validation still passes.
 5. Writes the new archive atomically.
 

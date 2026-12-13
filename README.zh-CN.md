@@ -54,7 +54,7 @@ Electron 从 `resources/app.asar` 加载渲染层。安装器就地重写该归�
 
 1. 读取 asar 头部（JSON 索引），校验 MarkText 版本。
 2. 备份归档为 `app.asar.mt-toolbar.bak`（仅首次）。
-3. 替换 112 个文件（渲染 chunk、主进程 bundle、语言包），删除 82 个过期 chunk。
+3. 替换归档内 84 个文件（主进程 bundle + 渲染 chunk，14.80 MB），删除 82 个过期 chunk；14 个语言包写到 `resources/static/locales/`，因为 MarkText 运行时实际从那里读取。
 4. 重算每个文件的 SHA-256 完整性块，保证 Electron 的 asar 完整性校验依然通过。
 5. 原子写入新归档。
 
